@@ -105,6 +105,20 @@ EOF
     "${command[@]}"
 }
 
+# Both callers keep the same file open and locked until the operation finishes.
+inspect_image() {
+    local image=$1 loader=$2 error
+    [[ -f $image ]] || fail 'Select a regular Hop installation image of at least 32 GiB.'
+    exec {image_fd}<"$image"
+    flock -sn "$image_fd" || fail 'Shut down the installer VM before checking the image.'
+    source=/proc/$BASHPID/fd/$image_fd
+    size=$(stat -Lc '%s' -- "$source")
+    [[ -f $source ]] && (( size >= 32 * 1024 ** 3 )) ||
+        fail 'Select a regular Hop installation image of at least 32 GiB.'
+    error=$(bash "$hop_dir/inspect-esp.sh" "$source" "$loader" 2>&1 >/dev/null) || fail "$error"
+}
+
+
 verify() {
     local image='' disk='' loader=/EFI/BOOT/BOOTX64.EFI image_fd source size
     while (( $# )); do
@@ -122,15 +136,7 @@ verify() {
             *) [[ -z $image ]] || fail 'Specify one installation image.'; image=$1; shift ;;
         esac
     done
-    [[ -f $image ]] || fail 'Select a regular Hop installation image of at least 32 GiB.'
-    exec {image_fd}<"$image"
-    flock -sn "$image_fd" || fail 'Shut down the installer VM before checking the image.'
-    source=/proc/$BASHPID/fd/$image_fd
-    size=$(stat -Lc '%s' -- "$source")
-    [[ -f $source ]] && (( size >= 32 * 1024 ** 3 )) ||
-        fail 'Select a regular Hop installation image of at least 32 GiB.'
-    local error
-    error=$(bash "$hop_dir/inspect-esp.sh" "$source" "$loader" 2>&1 >/dev/null) || fail "$error"
+    inspect_image "$image" "$loader"
     awk -v bytes="$size" 'BEGIN { printf "Image: %.1f GiB, GPT, 512-byte logical sectors\n", bytes / (1024 ^ 3) }'
     printf 'EFI loader found: %s\n' "$loader"
     if [[ -n $disk ]]; then
@@ -161,7 +167,11 @@ EOF
         source "$hop_dir/boot-once.sh"
         boot_once "$@"
         ;;
-    deploy) exec python3 "$hop_dir/disk_backend.py" "$@" ;;
+    deploy)
+        shift
+        source "$hop_dir/deploy.sh"
+        deploy "$@"
+        ;;
     ''|-h|--help)
         printf '%s\n' 'Usage: hop {distros,disks,stage,verify,deploy,boot-once} [options]'
         ;;
