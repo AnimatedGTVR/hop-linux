@@ -1,0 +1,28 @@
+name: Linux smoke test
+
+on:
+  push:
+    branches: [main]
+    paths: ['linux/**', 'tests/linux-smoke.sh', '.github/workflows/linux-smoke.yml']
+  pull_request:
+    paths: ['linux/**', 'tests/linux-smoke.sh', '.github/workflows/linux-smoke.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            qemu-system-x86 ovmf clang lld dosfstools mtools xorriso jq fdisk
+      - name: Boot the ISO and the installed disk
+        run: |
+          bash tests/linux-smoke.sh \
+            /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
