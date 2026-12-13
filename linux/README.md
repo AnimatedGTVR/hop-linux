@@ -47,7 +47,15 @@ EFI loader under its Secure Boot settings.
    path. If the installer used a vendor path, pass the same `--efi-loader` to
    both `verify` and `deploy`.
 4. Run `./linux/hop disks`. Match the empty destination to its model, serial and
-   whole-disk `/dev/disk/by-id/` path. Then run:
+   whole-disk `/dev/disk/by-id/` path. To check the destination before writing,
+   run the read-only verification with `--disk`. Raw disk inspection typically
+   requires root permissions.
+
+   ```sh
+   sudo ./linux/hop verify installed.img --disk /dev/disk/by-id/DESTINATION
+   ```
+
+   Once the destination passes verification, run:
 
    ```sh
    sudo ./linux/hop deploy installed.img /dev/disk/by-id/DESTINATION

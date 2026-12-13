@@ -101,7 +101,7 @@ def disk_info(path):
     if not stat.S_ISBLK(device_stat.st_mode):
         raise ValueError('The destination must be a block device.')
     columns = 'PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RO,RM,LOG-SEC,MAJ:MIN,MOUNTPOINTS'
-    disks = json.loads(run('lsblk', '--json', '--bytes', '--output', columns,
+    disks = json.loads(run('lsblk', '--json', '--tree', '--bytes', '--output', columns,
                            str(device), capture=True))['blockdevices']
     if len(disks) != 1:
         raise ValueError('Could not identify the selected disk.')
@@ -144,12 +144,36 @@ def image_size(image):
     return info.st_size
 
 
+def check_destination(fd, target, number, disk):
+    if os.fstat(fd).st_rdev != number or disk_info(target)[1:] != (number, disk):
+        raise ValueError('The selected disk changed.')
+    source = f'/proc/{os.getpid()}/fd/{fd}'
+    if run('wipefs', '--noheadings', '--output', 'TYPE', source, capture=True).strip():
+        raise ValueError('The destination has existing disk signatures.')
+
+
+def describe_destination(device, disk, size):
+    if size > disk['size']:
+        raise ValueError('The installation image is larger than the destination.')
+    print(f"Destination: {device} | {disk['model']} | {disk['serial']} | "
+          f"{disk['size'] / GIB:.1f} GiB")
+
+
 def verify(args):
     with args.image.open('rb') as image:
         size = image_size(image)
         image_esp(image, args.efi_loader)
     print(f'Image: {size / GIB:.1f} GiB, GPT, 512-byte logical sectors')
     print(f'EFI loader found: {args.efi_loader}')
+    if args.disk is not None:
+        device, number, disk = disk_info(args.disk)
+        describe_destination(device, disk, size)
+        fd = os.open(device, os.O_RDONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            check_destination(fd, args.disk, number, disk)
+        finally:
+            os.close(fd)
+        print('Destination passed the read-only checks.')
 
 
 def deploy(args):
@@ -164,20 +188,14 @@ def deploy(args):
     device, number, disk = disk_info(target)
     with args.image.open('rb') as image:
         size = image_size(image)
-        if size > disk['size']:
-            raise ValueError('The installation image is larger than the destination.')
+        describe_destination(device, disk, size)
         image_esp(image, loader)
-        print(f"Destination: {device} | {disk['model']} | {disk['serial']} | "
-              f"{disk['size'] / GIB:.1f} GiB")
         if input(f'Type {target.name} to write this disk: ') != target.name:
             raise ValueError('Deployment cancelled.')
 
         fd = os.open(device, os.O_WRONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
         with os.fdopen(fd, 'wb') as destination:
-            if os.fstat(fd).st_rdev != number or disk_info(target)[1:] != (number, disk):
-                raise ValueError('The selected disk changed. Deployment cancelled.')
-            if run('wipefs', '--noheadings', '--output', 'TYPE', str(device), capture=True).strip():
-                raise ValueError('The destination has existing disk signatures.')
+            check_destination(fd, target, number, disk)
             print('Writing the installed system. This can take several minutes.', flush=True)
             shutil.copyfileobj(image, destination, length=8 * 1024 * 1024)
             destination.flush()
@@ -207,6 +225,7 @@ def main():
     installer.add_argument('--resume', action='store_true')
     checker = commands.add_parser('verify', help='check the image partition table and EFI loader')
     checker.add_argument('image', type=Path)
+    checker.add_argument('--disk', type=Path, help='also check an empty destination disk')
     checker.add_argument('--efi-loader', default='/EFI/BOOT/BOOTX64.EFI')
     writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
     writer.add_argument('image', type=Path)
