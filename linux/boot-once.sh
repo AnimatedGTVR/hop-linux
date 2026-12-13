@@ -13,12 +13,13 @@ boot_entry() {
 }
 
 schedule_boot() {
-    local target=$1 loader=$2 disk device esp node partition uuid efi_path
+    local target=$1 requested_loader=$2 loader disk device esp node partition uuid efi_path
     local current entry pending model serial confirmation latest
     local pending_pattern='^[Bb]oot[Nn]ext:[[:space:]]*([0-9A-Fa-f]{4})'
     disk=$(bash "$hop_dir/disk-info.sh" "$target" installed) || return
     device=$(jq -er '.path' <<<"$disk")
-    esp=$(bash "$hop_dir/inspect-esp.sh" "$device" "$loader") || return
+    esp=$(bash "$hop_dir/inspect-esp.sh" "$device" "$requested_loader") || return
+    loader=$(jq -er .loader <<<"$esp")
     node=$(jq -er '.node' <<<"$esp")
     partition=${node#"$device"}
     partition=${partition#p}
@@ -50,7 +51,7 @@ schedule_boot() {
     latest=$(bash "$hop_dir/disk-info.sh" "$target" installed) || return
     [[ $(jq -c '[.path, ."maj:min"]' <<<"$latest") == "$(jq -c '[.path, ."maj:min"]' <<<"$disk")" ]] ||
         fail 'The selected disk changed.'
-    latest=$(bash "$hop_dir/inspect-esp.sh" "$device" "$loader") || return
+    latest=$(bash "$hop_dir/inspect-esp.sh" "$device" "$requested_loader") || return
     [[ $latest == "$esp" ]] || fail 'The selected EFI partition changed.'
     current=$(efibootmgr --verbose)
     if grep -qi '^BootNext:' <<<"$current"; then
@@ -68,7 +69,7 @@ schedule_boot() {
 }
 
 boot_once() {
-    local target='' loader=/EFI/BOOT/BOOTX64.EFI
+    local target='' loader=''
     while (( $# )); do
         case $1 in
             --help|-h)

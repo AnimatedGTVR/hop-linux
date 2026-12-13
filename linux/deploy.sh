@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 deploy() {
-    local image='' target='' loader=/EFI/BOOT/BOOTX64.EFI
+    local image='' target='' loader=''
     local image_fd source size disk device capacity confirmation current
     while (( $# )); do
         case $1 in

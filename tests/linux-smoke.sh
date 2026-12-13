@@ -95,3 +95,21 @@ if result=$("$hop" verify "$image" 2>&1); then
 fi
 [[ $result == *'Shut down the installer VM'* ]]
 printf 'Image verification and rejection checks passed.\n'
+
+# Some distro installers put GRUB under their own EFI directory.
+flock -u "$image_fd"
+mmd -i iso/efi.img ::/EFI/void_grub
+mmove -i iso/efi.img ::/EFI/BOOT/BOOTX64.EFI ::/EFI/void_grub/grubx64.efi
+dd if=iso/efi.img of="$image" bs=1M seek=1 conv=notrunc status=none
+result=$("$hop" verify "$image")
+[[ ${result,,} == *'/efi/void_grub/grubx64.efi'* ]]
+mmd -i iso/efi.img ::/EFI/another
+mcopy -i iso/efi.img BOOTX64.EFI ::/EFI/another/grubx64.efi
+dd if=iso/efi.img of="$image" bs=1M seek=1 conv=notrunc status=none
+if result=$("$hop" verify "$image" 2>&1); then
+    printf 'Verification selected an EFI loader from ambiguous candidates.\n' >&2
+    exit 1
+fi
+[[ $result == *'Several EFI loaders'* && ${result,,} == *'/efi/void_grub/grubx64.efi'* ]]
+"$hop" verify "$image" --efi-loader /EFI/void_grub/grubx64.efi
+printf 'Vendor EFI loader discovery and explicit selection passed.\n'

@@ -48,8 +48,10 @@ EFI loader under its Secure Boot settings.
    ```
 
    This read-only check confirms GPT, the EFI System Partition, and the loader
-   path. If the installer used a vendor path, pass the same `--efi-loader` to
-   both `verify` and `deploy`.
+   path. Hop checks the standard fallback path first and can detect a single
+   recognized vendor loader, such as Void's `/EFI/void_grub/grubx64.efi`.
+   If several loaders are found, pass the same `--efi-loader` to `verify`,
+   `deploy`, and `boot-once`.
 4. Run `./linux/hop disks`. Match the empty destination to its model, serial and
    whole-disk `/dev/disk/by-id/` path. To check the destination before writing,
    run the read-only verification with `--disk`. Raw disk inspection typically
