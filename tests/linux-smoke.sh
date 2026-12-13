@@ -66,7 +66,13 @@ image='installed, test.img'
 truncate -s 32G "$image"
 cp -- "$template" "$image.vars.fd"
 stage=(stage "$image" --resume --ovmf-code "$code" --ovmf-vars "$template" --memory 1024 --cpus 2)
-"$hop" "${stage[@]}" --iso 'installer, test.iso'
+checksum=$(sha256sum < 'installer, test.iso')
+if result=$("$hop" "${stage[@]}" --iso 'installer, test.iso' --sha256 "$(printf '%064d' 0)" 2>&1); then
+    printf 'Staging accepted an incorrect ISO checksum.\n' >&2
+    exit 1
+fi
+[[ $result == *'SHA-256 mismatch'* ]]
+"$hop" "${stage[@]}" --iso 'installer, test.iso' --sha256 "${checksum%% *}"
 printf 'UEFI ISO boot passed.\n'
 
 printf 'label: gpt\nstart=2048,size=63488,type=U\n' | sfdisk "$image" >/dev/null

@@ -21,7 +21,9 @@ EFI loader under its Secure Boot settings.
 
 1. Run `./linux/hop distros` for the official CachyOS, Abora OS, Void Linux and
    Nobara download pages. Download an x86-64 installer ISO and verify it using
-   the instructions from its publisher.
+   the instructions from its publisher. You can pass the published SHA-256
+   digest to `stage` with `--sha256 HASH` to have Hop check the ISO before
+   creating the image.
 2. Stage an installation. Pick an image size that fits the destination and your
    available host storage. Hop searches common OVMF locations automatically.
    For a custom firmware location, supply both `--ovmf-code` and `--ovmf-vars`.
@@ -83,5 +85,7 @@ EFI loader under its Secure Boot settings.
    For a vendor loader path, use **Boot from EFI file** or add a boot option
    for that file in firmware setup.
 
-The listed distros use their own installers. ISO boot, installation and physical
-boot have yet to be verified for each distro.
+The [Void Linux x86-64 base ISO dated 2025-02-02](https://repo-default.voidlinux.org/live/current/)
+booted through Hop in QEMU and reached the `void-installer` welcome screen.
+A completed Void installation, the other distro ISOs, and physical-drive boot
+still need end-to-end verification.

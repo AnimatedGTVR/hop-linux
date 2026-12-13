@@ -17,7 +17,7 @@
 
 ## Run Hop from Linux
 
-Hop for Linux runs a distro’s graphical installer in QEMU, then copies the
+Hop for Linux runs a distro’s installer in QEMU, then copies the
 installed system to a separate empty internal drive. The installer sees a
 virtual disk, and the existing Linux and Windows drives stay out of the VM.
 

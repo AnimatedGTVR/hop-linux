@@ -11,22 +11,24 @@ fail() {
 stage_usage() {
     cat <<'EOF'
 Usage: hop stage IMAGE [--iso FILE] [--size GIB] [--memory MIB] [--cpus COUNT]
-                       [--ovmf-code FILE --ovmf-vars FILE] [--resume]
+                       [--ovmf-code FILE --ovmf-vars FILE] [--sha256 HASH] [--resume]
 EOF
 }
 
 stage() {
     local image='' iso='' code='' template='' vars size=64 memory=8192 cpus=4 resume=0
+    local checksum='' iso_fd iso_source='' actual
     local option firmware='' available image_fd
     while (( $# )); do
         case $1 in
             --help|-h) stage_usage; return ;;
             --resume) resume=1; shift ;;
-            --iso|--size|--memory|--cpus|--ovmf-code|--ovmf-vars)
+            --iso|--size|--memory|--cpus|--ovmf-code|--ovmf-vars|--sha256)
                 option=$1
                 (( $# >= 2 )) || fail "$option needs a value."
                 case $option in
                     --iso) iso=$2 ;;
+                    --sha256) [[ -n $2 ]] || fail "Specify a SHA-256 checksum."; checksum=$2 ;;
                     --size) size=$2 ;;
                     --memory) memory=$2 ;;
                     --cpus) cpus=$2 ;;
@@ -66,6 +68,20 @@ EOF
     image=$(realpath -ms -- "$image")
     vars=$image.vars.fd
     [[ -z $iso || -f $iso ]] || fail 'Select a local installer ISO file.'
+    if [[ -n $checksum ]]; then
+        [[ -n $iso && $checksum =~ ^[a-fA-F0-9]{64}$ ]] ||
+            fail 'Provide an ISO and its 64-digit SHA-256 checksum.'
+    fi
+    if [[ -n $iso ]]; then
+        exec {iso_fd}<"$iso"
+        iso_source=/proc/$BASHPID/fd/$iso_fd
+        [[ -f $iso_source ]] || fail 'Select a local installer ISO file.'
+        if [[ -n $checksum ]]; then
+            actual=$(sha256sum < "$iso_source")
+            [[ ${actual%% *} == "${checksum,,}" ]] || fail 'Installer ISO SHA-256 mismatch.'
+            printf 'Installer ISO SHA-256 verified.\n'
+        fi
+    fi
     if (( resume )); then
         [[ -f $image && ! -L $image && -f $vars && ! -L $vars ]] ||
             fail 'Resume requires the existing image and its OVMF variables file.'
@@ -98,7 +114,7 @@ EOF
     )
     if [[ -n $iso ]]; then
         command+=(
-            -blockdev "driver=raw,node-name=installer,read-only=on,file.driver=file,file.filename=${iso//,/,,}"
+            -blockdev "driver=raw,node-name=installer,read-only=on,file.driver=file,file.filename=$iso_source"
             -device ide-cd,drive=installer,bus=ide.0,bootindex=1
         )
     fi
