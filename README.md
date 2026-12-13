@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/hop-lockup-dark.svg">
-    <img src="assets/brand/hop-lockup-light.svg" alt="hop" width="200">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/hop-linux.svg">
+    <img src="assets/brand/hop-lockup-light.svg" alt="hop" width="400">
   </picture>
 </p>
 
