@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage a Linux installation in a VM and deploy it to a separate disk."""
+"""Perform operations that need exclusive access to a physical disk."""
 
 import argparse
 import fcntl
@@ -15,7 +15,9 @@ import sys
 
 GIB = 1024 ** 3
 DEFAULT_LOADER = '/EFI/BOOT/BOOTX64.EFI'
-ESP_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+ESP_CHECK = Path(__file__).with_name('inspect-esp.sh')
+
+
 def run(*args, capture=False, **kwargs):
     return subprocess.run(args, check=True, text=True, capture_output=capture, **kwargs).stdout
 
@@ -45,21 +47,7 @@ def disk_info(path, *, empty=True):
 
 
 def find_esp(source, loader):
-    if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
-        raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
-    for utility in ('sfdisk', 'mdir'):
-        if shutil.which(utility) is None:
-            raise ValueError(f'Missing required utility: {utility}')
-    table = json.loads(run('sfdisk', '--json', source, capture=True)).get('partitiontable', {})
-    if table.get('label') != 'gpt' or table.get('sectorsize') != 512:
-        raise ValueError('Install in UEFI mode with GPT and 512-byte logical sectors.')
-    esps = [part for part in table['partitions'] if part['type'].lower() == ESP_TYPE]
-    if len(esps) != 1:
-        raise ValueError('The installation image must have exactly one EFI System Partition.')
-    esp = esps[0]
-    run('mdir', '-i', f"{source}@@{esp['start'] * 512}", f'::{loader}', capture=True)
-    return esp
-
+    return json.loads(run('bash', str(ESP_CHECK), source, loader, capture=True))
 
 def image_esp(image, loader):
     # Inspect the same open file that deployment will copy.
@@ -92,22 +80,15 @@ def describe_destination(device, disk, size):
           f"{disk['size'] / GIB:.1f} GiB")
 
 
-def verify(args):
-    with args.image.open('rb') as image:
-        size = image_size(image)
-        image_esp(image, args.efi_loader)
-    print(f'Image: {size / GIB:.1f} GiB, GPT, 512-byte logical sectors')
-    print(f'EFI loader found: {args.efi_loader}')
-    if args.disk is not None:
-        device, number, disk = disk_info(args.disk)
-        describe_destination(device, disk, size)
-        fd = os.open(device, os.O_RDONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
-        try:
-            check_destination(fd, args.disk, number, disk)
-        finally:
-            os.close(fd)
-        print('Destination passed the read-only checks.')
-
+def verify_disk(args):
+    device, number, disk = disk_info(args.disk)
+    describe_destination(device, disk, args.size)
+    fd = os.open(device, os.O_RDONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        check_destination(fd, args.disk, number, disk)
+    finally:
+        os.close(fd)
+    print('Destination passed the read-only checks.')
 
 def deploy(args):
     if os.geteuid() != 0:
@@ -195,10 +176,9 @@ def boot_once(args):
 def main():
     parser = argparse.ArgumentParser(prog='hop', description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    checker = commands.add_parser('verify', help='check the image partition table and EFI loader')
-    checker.add_argument('image', type=Path)
-    checker.add_argument('--disk', type=Path, help='also check an empty destination disk')
-    checker.add_argument('--efi-loader', default=DEFAULT_LOADER)
+    checker = commands.add_parser('verify-disk')
+    checker.add_argument('disk', type=Path)
+    checker.add_argument('size', type=int)
     writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
     writer.add_argument('image', type=Path)
     writer.add_argument('disk', type=Path)
@@ -208,8 +188,8 @@ def main():
     boot.add_argument('--efi-loader', default=DEFAULT_LOADER)
     args = parser.parse_args()
     try:
-        if args.command == 'verify':
-            verify(args)
+        if args.command == 'verify-disk':
+            verify_disk(args)
         elif args.command == 'deploy':
             deploy(args)
         else:
