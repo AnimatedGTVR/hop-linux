@@ -113,3 +113,10 @@ fi
 [[ $result == *'Several EFI loaders'* && ${result,,} == *'/efi/void_grub/grubx64.efi'* ]]
 "$hop" verify "$image" --efi-loader /EFI/void_grub/grubx64.efi
 printf 'Vendor EFI loader discovery and explicit selection passed.\n'
+
+# Exercise the same GPT check used after writing to a larger drive.
+if command -v sgdisk >/dev/null; then
+    truncate -s 33G "$image"
+    sgdisk --move-second-header "$image"
+fi
+sfdisk --verify -- "$image"

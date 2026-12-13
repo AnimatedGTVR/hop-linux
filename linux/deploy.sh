@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 
 deploy() {
-    local image='' target='' loader=''
+    local image='' target='' loader='' verify_write=0
+    local image_esp destination_esp identity
+    local -a write_options=()
     local image_fd source size disk device capacity confirmation current
     while (( $# )); do
         case $1 in
             --help|-h)
-                printf '%s\n' 'Usage: hop deploy IMAGE DISK [--efi-loader PATH]'
+                printf '%s\n' 'Usage: hop deploy IMAGE DISK [--efi-loader PATH] [--verify-write]'
                 return
                 ;;
+            --verify-write) verify_write=1; shift ;;
             --efi-loader)
                 (( $# >= 2 )) && [[ -n $2 ]] || fail "$1 needs a value."
                 loader=$2
@@ -30,7 +33,7 @@ deploy() {
     [[ -n $image && -n $target ]] || fail 'Specify an installation image and a destination drive.'
     (( EUID == 0 )) || fail 'Deployment requires root access to write the selected disk.'
     local utility
-    for utility in lsblk wipefs jq python3; do
+    for utility in lsblk wipefs jq python3 sfdisk; do
         command -v "$utility" >/dev/null || fail "Missing required utility: $utility"
     done
 
@@ -49,14 +52,29 @@ deploy() {
     IFS= read -r confirmation && [[ $confirmation == "${target##*/}" ]] ||
         fail 'Deployment cancelled.'
 
-    python3 "$hop_dir/disk_backend.py" write -- "$target" "$disk" "$image_fd" "$size"
+    if (( verify_write )); then
+        command -v cmp >/dev/null || fail 'Install cmp to verify the full write.'
+        write_options+=(--verify-write)
+    fi
+    python3 "$hop_dir/disk_backend.py" write "${write_options[@]}" -- \
+        "$target" "$disk" "$image_fd" "$size"
+
+    identity=$(jq -c '[.path, ."maj:min", .size, .serial]' <<<"$disk")
+    current=$(bash "$hop_dir/disk-info.sh" "$target" installed) ||
+        fail 'The image was copied, but the destination could not be identified.'
+    [[ $(jq -c '[.path, ."maj:min", .size, .serial]' <<<"$current") == "$identity" ]] ||
+        fail 'The image was copied, but the destination changed after writing.'
     if (( size < capacity )); then
-        current=$(bash "$hop_dir/disk-info.sh" "$target" installed) ||
-            fail 'The image was copied, but the destination could not be identified for GPT relocation.'
-        [[ $(jq -c '[.path, ."maj:min", .size]' <<<"$current") == "$(jq -c '[.path, ."maj:min", .size]' <<<"$disk")" ]] ||
-            fail 'The image was copied, but the destination changed before GPT relocation.'
         sgdisk --move-second-header "$device" ||
             fail 'The image was copied, but GPT relocation failed.'
     fi
+
+    printf 'Checking the partition table and EFI loader on the destination.\n'
+    sfdisk --verify -- "$device" ||
+        fail 'The image was copied, but the destination failed the GPT check.'
+    destination_esp=$(bash "$hop_dir/inspect-esp.sh" "$device" "$loader") ||
+        fail 'The image was copied, but the destination failed the EFI loader check.'
+    [[ $(jq -Sc 'del(.node)' <<<"$destination_esp") == "$(jq -Sc 'del(.node)' <<<"$image_esp")" ]] ||
+        fail 'The image was copied, but the destination EFI partition differs from the image.'
     printf 'Done. Boot the destination drive in UEFI mode using %s.\n' "$loader"
 }

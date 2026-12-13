@@ -123,7 +123,7 @@ EOF
 
 # Both callers keep the same file open and locked until the operation finishes.
 inspect_image() {
-    local image=$1 requested_loader=$2 esp_info
+    local image=$1 requested_loader=$2
     [[ -f $image ]] || fail 'Select a regular Hop installation image of at least 32 GiB.'
     exec {image_fd}<"$image"
     flock -sn "$image_fd" || fail 'Shut down the installer VM before checking the image.'
@@ -131,13 +131,13 @@ inspect_image() {
     size=$(stat -Lc '%s' -- "$source")
     [[ -f $source ]] && (( size >= 32 * 1024 ** 3 )) ||
         fail 'Select a regular Hop installation image of at least 32 GiB.'
-    esp_info=$(bash "$hop_dir/inspect-esp.sh" "$source" "$requested_loader") || return
-    loader=$(jq -er .loader <<<"$esp_info")
+    image_esp=$(bash "$hop_dir/inspect-esp.sh" "$source" "$requested_loader") || return
+    loader=$(jq -er .loader <<<"$image_esp")
 }
 
 
 verify() {
-    local image='' disk='' loader='' image_fd source size
+    local image='' disk='' loader='' image_fd source size image_esp
     while (( $# )); do
         case $1 in
             --help|-h)

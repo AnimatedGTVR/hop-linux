@@ -67,8 +67,10 @@ EFI loader under its Secure Boot settings.
    sudo ./linux/hop deploy installed.img /dev/disk/by-id/DESTINATION
    ```
 
-   Hop checks the selected loader is present in the image and asks you to type
-   the drive's identifier before writing. If the installer used a different
+   Hop asks you to type the drive's identifier before writing. After the copy,
+   it checks the destination's GPT and EFI loader. Add `--verify-write` if you
+   also want a byte-for-byte readback before GPT relocation. That option reads
+   the full image and destination and requires `cmp` (diffutils). If the installer used a different
    EFI path, pass it with `--efi-loader /EFI/vendor/loader.efi`.
 5. To schedule the new drive for the next restart from your Linux session, use
    `boot-once` with the same destination and EFI loader path used during deployment:

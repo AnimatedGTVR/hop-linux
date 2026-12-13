@@ -64,13 +64,24 @@ def write_image(args):
                 or not 32 * GIB <= info.st_size <= disk['size']):
             raise ValueError('The installation image changed or no longer fits the destination.')
 
-        fd = os.open(device, os.O_WRONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
+        access = os.O_RDWR if args.verify_write else os.O_WRONLY
+        fd = os.open(device, access | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
         with os.fdopen(fd, 'wb') as destination:
             check_destination(fd, args.disk, number, disk)
             print('Writing the installed system. This can take several minutes.', flush=True)
             shutil.copyfileobj(image, destination, length=8 * 1024 * 1024)
             destination.flush()
             os.fsync(fd)
+            if args.verify_write:
+                print('Comparing the destination with the installation image.', flush=True)
+                proc_fd = f'/proc/{os.getpid()}/fd'
+                # Reopen both descriptors at offset zero, keeping the destination exclusive.
+                try:
+                    run('cmp', '-n', str(args.size), f'{proc_fd}/{image.fileno()}', f'{proc_fd}/{fd}')
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 1:
+                        raise
+                    raise ValueError('The written data differs from the installation image.') from None
 
 
 def main():
@@ -80,6 +91,7 @@ def main():
     checker.add_argument('disk', type=Path)
     checker.add_argument('size', type=int)
     writer = commands.add_parser('write')
+    writer.add_argument('--verify-write', action='store_true')
     writer.add_argument('disk', type=Path)
     writer.add_argument('disk_info')
     writer.add_argument('image_fd', type=int)
