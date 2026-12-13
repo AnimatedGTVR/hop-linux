@@ -7,8 +7,9 @@ writes only the whole drive you select. Allow time to copy the full virtual disk
 
 ## Requirements
 
-Use an x86-64 Linux desktop with Python 3, QEMU with GTK and a matching pair of
-x86-64 OVMF firmware and variables files. Deployment also needs the util-linux
+Use an x86-64 Linux desktop with Bash, util-linux, QEMU with GTK and a matching
+pair of x86-64 OVMF firmware and variables files. The disk helper uses Python 3
+for image verification, deployment, and one-time UEFI boot scheduling. Deployment also needs the util-linux
 tools `lsblk`, `wipefs` and `sfdisk`, plus `mdir` (mtools). Install `sgdisk`
 when the destination is larger than the image and `efibootmgr` to use `boot-once`.
 The destination must be empty, internal, and use 512-byte logical sectors. For

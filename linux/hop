@@ -1,334 +1,130 @@
-#!/usr/bin/env python3
-"""Stage a Linux installation in a VM and deploy it to a separate disk."""
+#!/usr/bin/env bash
+set -euo pipefail
 
-import argparse
-import fcntl
-import json
-import os
-from pathlib import Path
-import platform
-import re
-import shutil
-import stat
-import subprocess
-import sys
+hop_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
-
-GIB = 1024 ** 3
-FIRMWARE_PAIRS = (
-    ('/usr/share/OVMF/OVMF_CODE_4M.fd', '/usr/share/OVMF/OVMF_VARS_4M.fd'),
-    ('/usr/share/OVMF/OVMF_CODE.fd', '/usr/share/OVMF/OVMF_VARS.fd'),
-    ('/usr/share/edk2/ovmf/OVMF_CODE.fd', '/usr/share/edk2/ovmf/OVMF_VARS.fd'),
-    ('/usr/share/qemu/edk2-x86_64-code.fd', '/usr/share/qemu/edk2-i386-vars.fd'),
-)
-DEFAULT_LOADER = '/EFI/BOOT/BOOTX64.EFI'
-ESP_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
-DISTROS = {
-    'CachyOS': 'https://cachyos.org/download/',
-    'Abora OS': 'https://www.aboraos.org/download',
-    'Void Linux': 'https://voidlinux.org/download/',
-    'Nobara': 'https://nobaraproject.org/download.html',
+fail() {
+    printf 'hop: %s\n' "$*" >&2
+    exit 1
 }
 
+stage_usage() {
+    cat <<'EOF'
+Usage: hop stage IMAGE [--iso FILE] [--size GIB] [--memory MIB] [--cpus COUNT]
+                       [--ovmf-code FILE --ovmf-vars FILE] [--resume]
+EOF
+}
 
-def run(*args, capture=False, **kwargs):
-    return subprocess.run(args, check=True, text=True, capture_output=capture, **kwargs).stdout
+stage() {
+    local image='' iso='' code='' template='' vars size=64 memory=8192 cpus=4 resume=0
+    local option firmware='' available image_fd
+    while (( $# )); do
+        case $1 in
+            --help|-h) stage_usage; return ;;
+            --resume) resume=1; shift ;;
+            --iso|--size|--memory|--cpus|--ovmf-code|--ovmf-vars)
+                option=$1
+                (( $# >= 2 )) || fail "$option needs a value."
+                case $option in
+                    --iso) iso=$2 ;;
+                    --size) size=$2 ;;
+                    --memory) memory=$2 ;;
+                    --cpus) cpus=$2 ;;
+                    --ovmf-code) code=$2 ;;
+                    --ovmf-vars) template=$2 ;;
+                esac
+                shift 2 ;;
+            --*) fail "Unknown option: $1" ;;
+            *) [[ -z $image ]] || fail 'Specify one installation image.'; image=$1; shift ;;
+        esac
+    done
 
+    [[ -n $image ]] || fail 'Specify an installation image.'
+    command -v qemu-system-x86_64 >/dev/null || fail 'Install QEMU with the GTK display backend.'
+    [[ $(uname -m) == x86_64 ]] || fail 'The installer VM requires an x86-64 host.'
+    (( EUID != 0 )) || fail 'Run the installer as your regular user.'
+    [[ $size =~ ^[1-9][0-9]{0,8}$ && $memory =~ ^[1-9][0-9]{0,8}$ && $cpus =~ ^[1-9][0-9]{0,8}$ ]] ||
+        fail 'Size, memory and CPU count must be positive integers.'
 
-def firmware_paths(code, variables):
-    if (code is None) != (variables is None):
-        raise ValueError('Specify both --ovmf-code and --ovmf-vars for custom firmware.')
-    pairs = ((code, variables),) if code else FIRMWARE_PAIRS
-    for candidate, template in pairs:
-        candidate, template = Path(candidate).resolve(), Path(template).resolve()
-        if candidate.is_file() and template.is_file():
-            return candidate, template
-    raise ValueError('Install x86-64 OVMF or specify --ovmf-code and --ovmf-vars.')
+    if [[ -z $code && -z $template ]]; then
+        while read -r code template; do
+            if [[ -f $code && -f $template ]]; then
+                firmware=$code
+                break
+            fi
+        done <<'EOF'
+/usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+/usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_VARS.fd
+/usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_VARS.fd
+/usr/share/qemu/edk2-x86_64-code.fd /usr/share/qemu/edk2-i386-vars.fd
+EOF
+        code=$firmware
+    fi
+    [[ -f $code && -f $template ]] ||
+        fail 'Install x86-64 OVMF or supply both --ovmf-code and --ovmf-vars.'
 
+    image=$(realpath -ms -- "$image")
+    vars=$image.vars.fd
+    [[ -z $iso || -f $iso ]] || fail 'Select a local installer ISO file.'
+    if (( resume )); then
+        [[ -f $image && ! -L $image && -f $vars && ! -L $vars ]] ||
+            fail 'Resume requires the existing image and its OVMF variables file.'
+    else
+        [[ -n $iso ]] || fail 'Provide --iso when creating an installation image.'
+        (( size >= 32 )) || fail 'Allocate at least 32 GiB for the installation.'
+        available=$(df --output=avail -B1 -- "$(dirname -- "$image")" | tail -n 1)
+        (( available >= size * 1024 ** 3 )) || fail 'The image directory needs room for the full virtual disk.'
+        (set -o noclobber; : > "$image") || fail 'Could not create a new installation image.'
+        if ! truncate -s "${size}G" -- "$image" ||
+           ! (set -o noclobber; cat -- "$template" > "$vars"); then
+            rm -f -- "$image"
+            fail 'Could not initialize the installation image and firmware variables.'
+        fi
+    fi
 
-def stage(args):
-    if shutil.which('qemu-system-x86_64') is None:
-        raise ValueError('Install QEMU with the GTK display backend before staging an image.')
-    if args.memory <= 0 or args.cpus <= 0:
-        raise ValueError('Memory and CPU count must be positive.')
-    if os.geteuid() == 0:
-        raise ValueError('Run the graphical installer as your regular user.')
-    if platform.machine() != 'x86_64':
-        raise ValueError('The installer VM requires an x86-64 Linux host.')
-    code, template = firmware_paths(args.ovmf_code, args.ovmf_vars)
-    iso = args.iso.resolve() if args.iso else None
-    if iso and not iso.is_file():
-        raise ValueError('Select a local installer ISO file.')
-    image = args.image.absolute()
-    variables = image.with_name(image.name + '.vars.fd')
-    if args.resume:
-        if any(not path.is_file() or path.is_symlink() for path in (image, variables)):
-            raise ValueError('Resume requires the existing image and its OVMF variables file.')
-    else:
-        if iso is None:
-            raise ValueError('Provide --iso when creating an installation image.')
-        if args.size < 32:
-            raise ValueError('Allocate at least 32 GiB for the installation.')
-        if shutil.disk_usage(image.parent).free < args.size * GIB:
-            raise ValueError('The image directory needs enough free space for the full virtual disk.')
-        with image.open('xb') as output:
-            output.truncate(args.size * GIB)
-        try:
-            with variables.open('xb') as output, template.open('rb') as source:
-                shutil.copyfileobj(source, output)
-        except OSError:
-            image.unlink()
-            raise
+    exec {image_fd}<"$image"
+    flock -xn "$image_fd" || fail 'The installation image is already in use.'
+    # QEMU key-value options escape literal commas by doubling them in the value.
+    local -a command=(
+        qemu-system-x86_64 -nodefaults
+        -machine q35,accel=kvm:tcg,pflash0=firmware,pflash1=variables
+        -blockdev "driver=raw,node-name=firmware,read-only=on,file.driver=file,file.filename=${code//,/,,}"
+        -blockdev "driver=raw,node-name=variables,file.driver=file,file.filename=${vars//,/,,}"
+        -blockdev "driver=raw,node-name=target,file.driver=file,file.filename=${image//,/,,}"
+        -device virtio-blk-pci,drive=target,bootindex=2
+        -m "$memory" -smp "$cpus" -display gtk -device virtio-vga
+        -device qemu-xhci -device usb-tablet -device usb-kbd
+        -nic user,model=virtio-net-pci,restrict=off -monitor none
+    )
+    if [[ -n $iso ]]; then
+        command+=(
+            -blockdev "driver=raw,node-name=installer,read-only=on,file.driver=file,file.filename=${iso//,/,,}"
+            -device ide-cd,drive=installer,bus=ide.0,bootindex=1
+        )
+    fi
+    "${command[@]}"
+}
 
-    # JSON block options preserve filenames containing commas and other QEMU option separators.
-    def block(node, path, driver, readonly=False):
-        return json.dumps({
-            'node-name': node, 'driver': driver, 'read-only': readonly,
-            'file': {'driver': 'file', 'filename': str(path)},
-        })
-
-    command = [
-        'qemu-system-x86_64', '-nodefaults', '-machine',
-        'q35,accel=kvm:tcg,pflash0=firmware,pflash1=variables',
-        '-blockdev', block('firmware', code, 'raw', True),
-        '-blockdev', block('variables', variables, 'raw'),
-        '-blockdev', block('target', image, 'raw'),
-        '-device', 'virtio-blk-pci,drive=target,bootindex=2',
-        '-m', str(args.memory), '-smp', str(args.cpus),
-        '-display', 'gtk', '-device', 'virtio-vga', '-device', 'qemu-xhci',
-        '-device', 'usb-tablet', '-device', 'usb-kbd',
-        '-nic', 'user,model=virtio-net-pci,restrict=off', '-monitor', 'none',
-    ]
-    if iso:
-        command += [
-            '-blockdev', block('installer', iso, 'raw', True),
-            '-device', 'ide-cd,drive=installer,bus=ide.0,bootindex=1',
-        ]
-    with image.open('rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(*command)
-
-
-def disk_info(path, *, empty=True):
-    if path.parent != Path('/dev/disk/by-id') or not path.is_symlink():
-        raise ValueError('Select a whole disk by its /dev/disk/by-id symlink.')
-    device = path.resolve(strict=True)
-    device_stat = device.stat()
-    if not stat.S_ISBLK(device_stat.st_mode):
-        raise ValueError('The destination must be a block device.')
-    columns = 'PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RO,RM,LOG-SEC,MAJ:MIN,MOUNTPOINTS'
-    disks = json.loads(run('lsblk', '--json', '--tree', '--bytes', '--output', columns,
-                           str(device), capture=True))['blockdevices']
-    if len(disks) != 1:
-        raise ValueError('Could not identify the selected disk.')
-    disk = disks[0]
-    number = f'{os.major(device_stat.st_rdev)}:{os.minor(device_stat.st_rdev)}'
-    if (disk['type'] != 'disk' or disk['maj:min'] != number or disk['ro'] or disk['rm']
-            or disk['tran'] in ('usb', 'iscsi', 'fc', 'nbd')):
-        raise ValueError('Select a writable internal disk.')
-    if empty and (disk.get('children') or any(disk['mountpoints'] or [])):
-        raise ValueError('Select an empty, writable, unmounted internal disk with no partitions.')
-    if disk['log-sec'] != 512:
-        raise ValueError('The destination must use 512-byte logical sectors.')
-    return device, device_stat.st_rdev, disk
-
-
-def find_esp(source, loader):
-    if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
-        raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
-    for utility in ('sfdisk', 'mdir'):
-        if shutil.which(utility) is None:
-            raise ValueError(f'Missing required utility: {utility}')
-    table = json.loads(run('sfdisk', '--json', source, capture=True)).get('partitiontable', {})
-    if table.get('label') != 'gpt' or table.get('sectorsize') != 512:
-        raise ValueError('Install in UEFI mode with GPT and 512-byte logical sectors.')
-    esps = [part for part in table['partitions'] if part['type'].lower() == ESP_TYPE]
-    if len(esps) != 1:
-        raise ValueError('The installation image must have exactly one EFI System Partition.')
-    esp = esps[0]
-    run('mdir', '-i', f"{source}@@{esp['start'] * 512}", f'::{loader}', capture=True)
-    return esp
-
-
-def image_esp(image, loader):
-    # Inspect the same open file that deployment will copy.
-    return find_esp(f'/proc/{os.getpid()}/fd/{image.fileno()}', loader)
-
-
-def image_size(image):
-    try:
-        fcntl.flock(image, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise ValueError('Shut down the installer VM before checking or deploying the image.') from None
-    info = os.fstat(image.fileno())
-    if not stat.S_ISREG(info.st_mode) or info.st_size < 32 * GIB:
-        raise ValueError('Select a regular Hop installation image of at least 32 GiB.')
-    return info.st_size
-
-
-def check_destination(fd, target, number, disk):
-    if os.fstat(fd).st_rdev != number or disk_info(target)[1:] != (number, disk):
-        raise ValueError('The selected disk changed.')
-    source = f'/proc/{os.getpid()}/fd/{fd}'
-    if run('wipefs', '--noheadings', '--output', 'TYPE', source, capture=True).strip():
-        raise ValueError('The destination has existing disk signatures.')
-
-
-def describe_destination(device, disk, size):
-    if size > disk['size']:
-        raise ValueError('The installation image is larger than the destination.')
-    print(f"Destination: {device} | {disk['model']} | {disk['serial']} | "
-          f"{disk['size'] / GIB:.1f} GiB")
-
-
-def verify(args):
-    with args.image.open('rb') as image:
-        size = image_size(image)
-        image_esp(image, args.efi_loader)
-    print(f'Image: {size / GIB:.1f} GiB, GPT, 512-byte logical sectors')
-    print(f'EFI loader found: {args.efi_loader}')
-    if args.disk is not None:
-        device, number, disk = disk_info(args.disk)
-        describe_destination(device, disk, size)
-        fd = os.open(device, os.O_RDONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
-        try:
-            check_destination(fd, args.disk, number, disk)
-        finally:
-            os.close(fd)
-        print('Destination passed the read-only checks.')
-
-
-def deploy(args):
-    if os.geteuid() != 0:
-        raise ValueError('Deployment requires root access to write the selected disk.')
-    loader = args.efi_loader
-    for utility in ('lsblk', 'wipefs'):
-        if shutil.which(utility) is None:
-            raise ValueError(f'Missing required utility: {utility}')
-
-    target = args.disk
-    device, number, disk = disk_info(target)
-    with args.image.open('rb') as image:
-        size = image_size(image)
-        describe_destination(device, disk, size)
-        if size < disk['size'] and shutil.which('sgdisk') is None:
-            raise ValueError('Install sgdisk to deploy to a larger disk.')
-        image_esp(image, loader)
-        if input(f'Type {target.name} to write this disk: ') != target.name:
-            raise ValueError('Deployment cancelled.')
-
-        fd = os.open(device, os.O_WRONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
-        with os.fdopen(fd, 'wb') as destination:
-            check_destination(fd, target, number, disk)
-            print('Writing the installed system. This can take several minutes.', flush=True)
-            shutil.copyfileobj(image, destination, length=8 * 1024 * 1024)
-            destination.flush()
-            os.fsync(fd)
-
-    # The kernel must allow partition discovery after releasing the exclusive writer.
-    if size < disk['size']:
-        if target.resolve(strict=True) != device or device.stat().st_rdev != number:
-            raise ValueError('The destination changed before GPT relocation.')
-        run('sgdisk', '--move-second-header', str(device))
-    print(f'Done. Boot the destination drive in UEFI mode using {loader}.')
-
-
-def boot_entry(output, part_uuid, efi_path):
-    for line in output.splitlines():
-        entry = re.match(r'Boot([0-9A-F]{4})\*', line, re.IGNORECASE)
-        if (entry and f',{part_uuid.lower()},' in line.lower()
-                and f'file({efi_path.lower()})' in line.lower()):
-            return entry[1]
-    return None
-
-
-def boot_once(args):
-    if os.geteuid() != 0:
-        raise ValueError('Scheduling a UEFI boot requires root access.')
-    if shutil.which('efibootmgr') is None:
-        raise ValueError('Install efibootmgr to schedule a UEFI boot.')
-    device, number, disk = disk_info(args.disk, empty=False)
-    esp = find_esp(str(device), args.efi_loader)
-    partition = re.fullmatch(re.escape(str(device)) + r'p?([1-9][0-9]*)', esp['node'])
-    if not partition:
-        raise ValueError('Could not identify the EFI partition number on the selected disk.')
-    efi_path = args.efi_loader.replace('/', chr(92))
-    current = run('efibootmgr', '--verbose', capture=True)
-    entry = boot_entry(current, esp['uuid'], efi_path)
-    pending = re.search(r'^BootNext:\s*([0-9A-F]{4})', current, re.MULTILINE | re.IGNORECASE)
-    if pending:
-        if entry and pending[1].lower() == entry.lower():
-            print(f'Boot{entry} is already scheduled for the next restart.')
-            return
-        raise ValueError(f'Boot{pending[1]} is already scheduled. Clear it before scheduling Hop.')
-    print(f"Boot once from {device} | {disk['model']} | {disk['serial']} | {args.efi_loader}")
-    if input(f'Type {args.disk.name} to schedule this boot: ') != args.disk.name:
-        raise ValueError('UEFI boot scheduling cancelled.')
-    if disk_info(args.disk, empty=False)[1] != number or find_esp(str(device), args.efi_loader) != esp:
-        raise ValueError('The selected EFI partition changed.')
-    current = run('efibootmgr', '--verbose', capture=True)
-    if re.search(r'^BootNext:', current, re.MULTILINE):
-        raise ValueError('Another UEFI boot was scheduled while waiting for confirmation.')
-    entry = boot_entry(current, esp['uuid'], efi_path)
-    if entry is None:
-        output = run('efibootmgr', '--create-only', '--disk', str(device),
-                     '--part', partition[1], '--loader', efi_path, '--label', 'Hop Linux',
-                     '--verbose', capture=True)
-        entry = boot_entry(output, esp['uuid'], efi_path)
-        if entry is None:
-            raise ValueError('Could not identify the new UEFI boot entry.')
-    run('efibootmgr', '--bootnext', entry)
-    print(f'Boot{entry} scheduled for the next restart.')
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('distros', help='show official installer downloads')
-    commands.add_parser('disks', help='list physical disks and mountpoints')
-    installer = commands.add_parser('stage', help='run the installer in an isolated UEFI VM')
-    installer.add_argument('image', type=Path)
-    installer.add_argument('--iso', type=Path)
-    installer.add_argument('--ovmf-code', type=Path)
-    installer.add_argument('--ovmf-vars', type=Path)
-    installer.add_argument('--size', type=int, default=64, metavar='GIB')
-    installer.add_argument('--memory', type=int, default=8192, metavar='MIB')
-    installer.add_argument('--cpus', type=int, default=4)
-    installer.add_argument('--resume', action='store_true')
-    checker = commands.add_parser('verify', help='check the image partition table and EFI loader')
-    checker.add_argument('image', type=Path)
-    checker.add_argument('--disk', type=Path, help='also check an empty destination disk')
-    checker.add_argument('--efi-loader', default=DEFAULT_LOADER)
-    writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
-    writer.add_argument('image', type=Path)
-    writer.add_argument('disk', type=Path)
-    writer.add_argument('--efi-loader', default=DEFAULT_LOADER)
-    boot = commands.add_parser('boot-once', help='schedule the deployed drive for the next UEFI boot')
-    boot.add_argument('disk', type=Path)
-    boot.add_argument('--efi-loader', default=DEFAULT_LOADER)
-    args = parser.parse_args()
-    try:
-        if args.command == 'distros':
-            for name, url in DISTROS.items():
-                print(f'{name:12} {url}')
-        elif args.command == 'disks':
-            run('lsblk', '--output', 'PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,FSTYPE,MOUNTPOINTS')
-            for path in sorted(Path('/dev/disk/by-id').glob('*')):
-                if path.is_symlink() and not re.search(r'-part\d+$', path.name):
-                    print(f'{path} -> {path.resolve()}')
-        elif args.command == 'stage':
-            stage(args)
-        elif args.command == 'verify':
-            verify(args)
-        elif args.command == 'deploy':
-            deploy(args)
-        else:
-            boot_once(args)
-    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
-        print(f'hop: {getattr(error, "stderr", None) or error}', file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())
+case ${1:-} in
+    stage) shift; stage "$@" ;;
+    distros)
+        cat <<'EOF'
+CachyOS      https://cachyos.org/download/
+Abora OS     https://www.aboraos.org/download
+Void Linux   https://voidlinux.org/download/
+Nobara       https://nobaraproject.org/download.html
+EOF
+        ;;
+    disks)
+        lsblk --output PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,FSTYPE,MOUNTPOINTS
+        for path in /dev/disk/by-id/*; do
+            [[ -L $path && ! $path =~ -part[0-9]+$ ]] || continue
+            printf '%s -> %s\n' "$path" "$(realpath -- "$path")"
+        done
+        ;;
+    verify|deploy|boot-once) exec python3 "$hop_dir/disk_backend.py" "$@" ;;
+    ''|-h|--help)
+        printf '%s\n' 'Usage: hop {distros,disks,stage,verify,deploy,boot-once} [options]'
+        ;;
+    *) fail "Unknown command: $1" ;;
+esac
