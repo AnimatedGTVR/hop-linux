@@ -89,5 +89,7 @@ EFI loader under its Secure Boot settings.
 
 The [Void Linux x86-64 base ISO dated 2025-02-02](https://repo-default.voidlinux.org/live/current/)
 booted through Hop in QEMU and reached the `void-installer` welcome screen.
-A completed Void installation, the other distro ISOs, and physical-drive boot
-still need end-to-end verification.
+A separate manual installation from that live environment booted from Hop's
+staged disk to a login prompt with the ISO removed. The guided installer was
+only checked through its welcome screen. The other distro ISOs and physical-drive
+deployment and boot still need end-to-end verification.
