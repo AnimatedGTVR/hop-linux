@@ -22,6 +22,11 @@
 
 hop is one small Windows app. Pick a Linux system, drag to choose how much space it gets, click **Install** and restart. The Linux installer opens, and hop has already told you what to click.
 
+## Run Hop from Linux
+
+The Linux port can stage a distro installer and deploy the installed system to a
+separate empty drive. See [Hop for Linux](linux/README.md).
+
 ## Get started
 
 1. [Download `hop.exe`](https://github.com/Arjun-Ingole/hop/releases/latest/download/hop.exe) and open it. There's nothing to install.

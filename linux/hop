@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Stage a Linux installation in a VM and deploy it to a separate disk."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+
+GIB = 1024 ** 3
+ESP_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+DISTROS = {
+    'CachyOS': 'https://cachyos.org/download/',
+    'Abora OS': 'https://www.aboraos.org/download',
+    'Void Linux': 'https://voidlinux.org/download/',
+    'Nobara': 'https://nobaraproject.org/download.html',
+}
+
+
+def run(*args, capture=False, **kwargs):
+    return subprocess.run(args, check=True, text=True, capture_output=capture, **kwargs).stdout
+
+
+def stage(args):
+    if shutil.which('qemu-system-x86_64') is None:
+        raise ValueError('Install QEMU with the GTK display backend before staging an image.')
+    if args.memory <= 0 or args.cpus <= 0:
+        raise ValueError('Memory and CPU count must be positive.')
+    if os.geteuid() == 0:
+        raise ValueError('Run the graphical installer as your regular user.')
+    if platform.machine() != 'x86_64':
+        raise ValueError('The installer VM requires an x86-64 Linux host.')
+    code, template = args.ovmf_code.resolve(), args.ovmf_vars.resolve()
+    if not code.is_file() or not template.is_file():
+        raise ValueError('Provide a matching pair of OVMF code and variables files.')
+    iso = args.iso.resolve() if args.iso else None
+    if iso and not iso.is_file():
+        raise ValueError('Select a local installer ISO file.')
+    image = args.image.absolute()
+    variables = image.with_name(image.name + '.vars.fd')
+    if args.resume:
+        if any(not path.is_file() or path.is_symlink() for path in (image, variables)):
+            raise ValueError('Resume requires the existing image and its OVMF variables file.')
+    else:
+        if iso is None:
+            raise ValueError('Provide --iso when creating an installation image.')
+        if args.size < 32:
+            raise ValueError('Allocate at least 32 GiB for the installation.')
+        if shutil.disk_usage(image.parent).free < args.size * GIB:
+            raise ValueError('The image directory needs enough free space for the full virtual disk.')
+        with image.open('xb') as output:
+            output.truncate(args.size * GIB)
+        try:
+            with variables.open('xb') as output, template.open('rb') as source:
+                shutil.copyfileobj(source, output)
+        except OSError:
+            image.unlink()
+            raise
+
+    # JSON block options preserve filenames containing commas and other QEMU option separators.
+    def block(node, path, driver, readonly=False):
+        return json.dumps({
+            'node-name': node, 'driver': driver, 'read-only': readonly,
+            'file': {'driver': 'file', 'filename': str(path)},
+        })
+
+    command = [
+        'qemu-system-x86_64', '-nodefaults', '-machine',
+        'q35,accel=kvm:tcg,pflash0=firmware,pflash1=variables',
+        '-blockdev', block('firmware', code, 'raw', True),
+        '-blockdev', block('variables', variables, 'raw'),
+        '-blockdev', block('target', image, 'raw'),
+        '-device', 'virtio-blk-pci,drive=target,bootindex=2',
+        '-m', str(args.memory), '-smp', str(args.cpus),
+        '-display', 'gtk', '-device', 'virtio-vga', '-device', 'qemu-xhci',
+        '-device', 'usb-tablet', '-device', 'usb-kbd',
+        '-nic', 'user,model=virtio-net-pci,restrict=off', '-monitor', 'none',
+    ]
+    if iso:
+        command += [
+            '-blockdev', block('installer', iso, 'raw', True),
+            '-device', 'ide-cd,drive=installer,bus=ide.0,bootindex=1',
+        ]
+    with image.open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(*command)
+
+
+def disk_info(path):
+    if path.parent != Path('/dev/disk/by-id') or not path.is_symlink():
+        raise ValueError('Select a whole disk by its /dev/disk/by-id symlink.')
+    device = path.resolve(strict=True)
+    device_stat = device.stat()
+    if not stat.S_ISBLK(device_stat.st_mode):
+        raise ValueError('The destination must be a block device.')
+    columns = 'PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RO,RM,LOG-SEC,MAJ:MIN,MOUNTPOINTS'
+    disks = json.loads(run('lsblk', '--json', '--bytes', '--output', columns,
+                           str(device), capture=True))['blockdevices']
+    if len(disks) != 1:
+        raise ValueError('Could not identify the selected disk.')
+    disk = disks[0]
+    number = f'{os.major(device_stat.st_rdev)}:{os.minor(device_stat.st_rdev)}'
+    if (disk['type'] != 'disk' or disk['maj:min'] != number or disk['ro'] or disk['rm']
+            or disk['tran'] in ('usb', 'iscsi', 'fc', 'nbd')
+            or disk.get('children') or any(disk['mountpoints'] or [])):
+        raise ValueError('Select an empty, writable, unmounted internal disk with no partitions.')
+    if disk['log-sec'] != 512:
+        raise ValueError('The destination must use 512-byte logical sectors.')
+    return device, device_stat.st_rdev, disk
+
+
+def image_esp(source, loader):
+    table = json.loads(run('sfdisk', '--json', source, capture=True))['partitiontable']
+    if table.get('label') != 'gpt' or table.get('sectorsize') != 512:
+        raise ValueError('Install in UEFI mode with GPT and 512-byte logical sectors.')
+    esps = [part for part in table['partitions'] if part['type'].lower() == ESP_TYPE]
+    if len(esps) != 1:
+        raise ValueError('The installation image must have exactly one EFI System Partition.')
+    run('mdir', '-i', f"{source}@@{esps[0]['start'] * 512}", f'::{loader}', capture=True)
+
+
+def deploy(args):
+    if os.geteuid() != 0:
+        raise ValueError('Deployment requires root access to write the selected disk.')
+    loader = args.efi_loader
+    if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
+        raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
+    for utility in ('lsblk', 'wipefs', 'sfdisk', 'sgdisk', 'mdir'):
+        if shutil.which(utility) is None:
+            raise ValueError(f'Missing required utility: {utility}')
+
+    target = args.disk
+    device, number, disk = disk_info(target)
+    with args.image.open('rb') as image:
+        fcntl.flock(image, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        source_stat = os.fstat(image.fileno())
+        if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_size < 32 * GIB:
+            raise ValueError('Select a regular Hop installation image of at least 32 GiB.')
+        if source_stat.st_size > disk['size']:
+            raise ValueError('The installation image is larger than the destination.')
+        # Use the already-open file throughout, including when inspecting its partitions.
+        source = f'/proc/{os.getpid()}/fd/{image.fileno()}'
+        image_esp(source, loader)
+        print(f"Destination: {device} | {disk['model']} | {disk['serial']} | "
+              f"{disk['size'] / GIB:.1f} GiB")
+        if input(f'Type {target.name} to write this disk: ') != target.name:
+            raise ValueError('Deployment cancelled.')
+
+        fd = os.open(device, os.O_WRONLY | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'wb') as destination:
+            if os.fstat(fd).st_rdev != number or disk_info(target)[1:] != (number, disk):
+                raise ValueError('The selected disk changed. Deployment cancelled.')
+            if run('wipefs', '--noheadings', '--output', 'TYPE', str(device), capture=True).strip():
+                raise ValueError('The destination has existing disk signatures.')
+            print('Writing the installed system. This can take several minutes.', flush=True)
+            shutil.copyfileobj(image, destination, length=8 * 1024 * 1024)
+            destination.flush()
+            os.fsync(fd)
+
+    # The kernel must allow partition discovery after releasing the exclusive writer.
+    if source_stat.st_size < disk['size']:
+        if target.resolve(strict=True) != device or device.stat().st_rdev != number:
+            raise ValueError('The destination changed before GPT relocation.')
+        run('sgdisk', '--move-second-header', str(device))
+    print(f'Done. Boot the destination drive in UEFI mode using {loader}.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('distros', help='show official installer downloads')
+    commands.add_parser('disks', help='list physical disks and mountpoints')
+    installer = commands.add_parser('stage', help='run the installer in an isolated UEFI VM')
+    installer.add_argument('image', type=Path)
+    installer.add_argument('--iso', type=Path)
+    installer.add_argument('--ovmf-code', type=Path, required=True)
+    installer.add_argument('--ovmf-vars', type=Path, required=True)
+    installer.add_argument('--size', type=int, default=64, metavar='GIB')
+    installer.add_argument('--memory', type=int, default=8192, metavar='MIB')
+    installer.add_argument('--cpus', type=int, default=4)
+    installer.add_argument('--resume', action='store_true')
+    writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
+    writer.add_argument('image', type=Path)
+    writer.add_argument('disk', type=Path)
+    writer.add_argument('--efi-loader', default='/EFI/BOOT/BOOTX64.EFI')
+    args = parser.parse_args()
+    try:
+        if args.command == 'distros':
+            for name, url in DISTROS.items():
+                print(f'{name:12} {url}')
+        elif args.command == 'disks':
+            run('lsblk', '--output', 'PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,FSTYPE,MOUNTPOINTS')
+            for path in sorted(Path('/dev/disk/by-id').glob('*')):
+                if path.is_symlink() and not re.search(r'-part\d+$', path.name):
+                    print(f'{path} -> {path.resolve()}')
+        elif args.command == 'stage':
+            stage(args)
+        else:
+            deploy(args)
+    except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
+        print(f'hop: {getattr(error, "stderr", None) or error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
