@@ -5,27 +5,46 @@
   </picture>
 </p>
 
-<p align="center"><b>Install Linux next to Windows. No USB stick.</b></p>
+<p align="center"><b>Install another Linux distro on a separate drive. No USB stick.</b></p>
 
 <p align="center">
-  <a href="https://github.com/Arjun-Ingole/hop/releases/latest/download/hop.exe">Download</a> ·
-  <a href="https://arjun-ingole.github.io/hop/">Website</a> ·
-  <a href="https://arjun-ingole.github.io/hop/guides/">Docs</a> ·
+  <a href="linux/README.md">Linux setup and verification</a> ·
+  <a href="#windows">Windows edition</a> ·
   <a href="CHANGELOG.md">Changelog</a>
   <br>
   <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a>
 </p>
 
-<p align="center">
-  <img src="docs/screenshot.png" alt="The hop window: install elementary OS next to Windows, with 120 GB, above a bar showing drive C: split between Windows and Linux" width="760">
-</p>
-
-hop is one small Windows app. Pick a Linux system, drag to choose how much space it gets, click **Install** and restart. The Linux installer opens, and hop has already told you what to click.
-
 ## Run Hop from Linux
 
-The Linux port can stage a distro installer and deploy the installed system to a
-separate empty drive. See [Hop for Linux](linux/README.md).
+Hop for Linux runs a distro’s graphical installer in QEMU, then copies the
+installed system to a separate empty internal drive. The installer sees a
+virtual disk, and the existing Linux and Windows drives stay out of the VM.
+
+Get started from the repository root:
+
+```sh
+./linux/hop --help
+./linux/hop distros
+./linux/hop disks
+```
+
+The download list includes **CachyOS**, **Abora OS**, **Void Linux**, and
+**Nobara**. Download the x86-64 ISO you want and use it with `./linux/hop stage`.
+The [Linux guide](linux/README.md) covers QEMU and OVMF setup, testing the
+installed image, selecting the destination drive, and booting it with UEFI.
+
+The Linux port is experimental. Each distro still needs an end-to-end test
+from ISO boot through native boot on the destination drive.
+
+## Windows
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="The Windows edition of Hop showing the space allocation screen" width="760">
+</p>
+
+The original Windows edition prepares a Linux installation from Windows 10 or
+11. The following instructions and compatibility table apply to that edition.
 
 ## Get started
 
