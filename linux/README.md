@@ -95,3 +95,9 @@ A separate manual installation from that live environment booted from Hop's
 staged disk to a login prompt with the ISO removed. The guided installer was
 only checked through its welcome screen. The other distro ISOs and physical-drive
 deployment and boot still need end-to-end verification.
+
+The **Linux deployment VM** workflow in GitHub Actions runs a separate
+integration test. It uses a Debian guest, rejects the guest's system disk as a
+destination, deploys a synthetic installation image to a blank virtual drive,
+checks the full write and GPT relocation, then boots that drive in a new UEFI
+VM. Real hardware still needs a separate test.

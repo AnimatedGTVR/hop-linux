@@ -1,0 +1,37 @@
+name: Linux deployment VM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the VM test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            qemu-system-x86 qemu-utils ovmf clang lld dosfstools mtools xorriso
+          if [[ -c /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+      - name: Download the Debian guest image
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://cloud.debian.org/images/cloud/trixie/latest
+          image=debian-13-genericcloud-amd64.qcow2
+          curl --retry 2 --max-time 180 -fsSLO "$base/SHA512SUMS"
+          curl --retry 2 --max-time 180 -fsSLO "$base/$image"
+          awk -v image="$image" '$2 == image || $2 == "*" image' SHA512SUMS |
+            sha512sum --check --strict -
+      - name: Deploy to a virtual disk and boot it
+        run: |
+          bash tests/linux-deploy-vm.sh \
+            "$RUNNER_TEMP/debian-13-genericcloud-amd64.qcow2" \
+            /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
