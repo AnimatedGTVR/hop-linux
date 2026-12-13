@@ -10,6 +10,15 @@ trap 'rm -rf -- "$fixture"' EXIT
 for script in "$hop" "$root"/linux/*.sh; do
     bash -n "$script"
 done
+source "$root/linux/boot-once.sh"
+uuid=ba841b0d-0aba-45ff-8e79-db7f93ffa18f
+loader='\EFI\BOOT\BOOTX64.EFI'
+entry="Boot0005* Hop Linux HD(1,GPT,$uuid,0x1000,0x400000)"
+[[ $(boot_entry "$entry/File($loader)" "$uuid" "$loader") == 0005 ]]
+[[ $(boot_entry "$entry/$loader" "$uuid" "$loader") == 0005 ]]
+[[ -z $(boot_entry "$entry/$loader" "$uuid" '\EFI\BOOT\OTHER.EFI') ]]
+printf 'UEFI entry format checks passed.\n'
+
 if (( $# != 2 )); then
     printf 'Usage: bash tests/linux-smoke.sh OVMF_CODE OVMF_VARS\n' >&2
     exit 1

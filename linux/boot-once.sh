@@ -5,7 +5,9 @@ boot_entry() {
     local pattern='^boot([0-9a-f]{4})\*'
     while IFS= read -r line; do
         line=${line,,}
-        if [[ $line =~ $pattern && $line == *",$uuid,"* && $line == *"file($loader)"* ]]; then
+        # efibootmgr versions print either File(\EFI\...) or the bare path.
+        if [[ $line =~ $pattern && $line == *",$uuid,"* &&
+              ( $line == *"file($loader)"* || $line == *")/$loader" ) ]]; then
             printf '%s\n' "${BASH_REMATCH[1]}"
             return
         fi
