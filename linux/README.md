@@ -93,8 +93,14 @@ The [Void Linux x86-64 base ISO dated 2025-02-02](https://repo-default.voidlinux
 booted through Hop in QEMU and reached the `void-installer` welcome screen.
 A separate manual installation from that live environment booted from Hop's
 staged disk to a login prompt with the ISO removed. The guided installer was
-only checked through its welcome screen. The other distro ISOs and physical-drive
-deployment and boot still need end-to-end verification.
+only checked through its welcome screen.
+
+The [CachyOS Desktop ISO 261123](https://blog.cachyos.org/blog/2611-november-release/)
+completed its guided Plasma installation with systemd-boot and Btrfs, then
+booted to the installed desktop in QEMU with the ISO removed. The same image
+also reached the login screen on a virtual NVMe controller with fresh UEFI
+variables. Abora OS, Nobara, physical-drive deployment, and native CachyOS EAC
+still need end-to-end verification.
 
 The **Linux deployment VM** workflow in GitHub Actions runs a separate
 integration test. It uses a Debian guest, rejects the guest's system disk as a
