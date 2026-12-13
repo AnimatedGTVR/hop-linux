@@ -156,7 +156,12 @@ EOF
         done
         ;;
     verify) shift; verify "$@" ;;
-    deploy|boot-once) exec python3 "$hop_dir/disk_backend.py" "$@" ;;
+    boot-once)
+        shift
+        source "$hop_dir/boot-once.sh"
+        boot_once "$@"
+        ;;
+    deploy) exec python3 "$hop_dir/disk_backend.py" "$@" ;;
     ''|-h|--help)
         printf '%s\n' 'Usage: hop {distros,disks,stage,verify,deploy,boot-once} [options]'
         ;;
