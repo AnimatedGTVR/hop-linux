@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 100" role="img" aria-label="hop-linux">
+  <mask id="pupils" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+    <rect width="100" height="100" fill="#fff"/>
+    <circle cx="29" cy="36" r="6.5" fill="#000"/>
+    <circle cx="71" cy="36" r="6.5" fill="#000"/>
+  </mask>
+  <g mask="url(#pupils)" fill="#3ad06a">
+    <circle cx="29" cy="36" r="19"/>
+    <circle cx="71" cy="36" r="19"/>
+    <path d="M6 76a44 40 0 0 1 88 0a10 10 0 0 1-10 10H16a10 10 0 0 1-10-10Z"/>
+  </g>
+  <g transform="translate(124 21) scale(.974)" fill="none" stroke="#fff" stroke-width="11">
+    <path d="M5.5 0V58M5.5 36a16.5 16.5 0 0 1 33 0V58"/>
+    <circle cx="74" cy="36" r="16.5"/>
+    <path d="M109.5 14V78"/>
+    <circle cx="126" cy="36" r="16.5"/>
+    <path d="M155 36H180M195 0V58M217 14V58M239 58V14M239 36a16.5 16.5 0 0 1 33 0V58M294 14V36a16.5 16.5 0 0 0 33 0V14M327 36V58M345 16L377 56M377 16L345 56"/>
+  </g>
+  <circle cx="335.358" cy="25" r="5.357" fill="#fff"/>
+</svg>
