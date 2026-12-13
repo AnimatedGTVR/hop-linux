@@ -115,8 +115,6 @@ fi
 printf 'Vendor EFI loader discovery and explicit selection passed.\n'
 
 # Exercise the same GPT check used after writing to a larger drive.
-if command -v sgdisk >/dev/null; then
-    truncate -s 33G "$image"
-    sgdisk --move-second-header "$image"
-fi
+truncate -s 33G "$image"
+sfdisk --lock=yes --relocate gpt-bak-std -- "$image"
 sfdisk --verify -- "$image"

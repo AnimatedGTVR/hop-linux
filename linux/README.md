@@ -11,8 +11,8 @@ Use an x86-64 Linux desktop with Bash, util-linux, QEMU with GTK and a matching
 pair of x86-64 OVMF firmware and variables files. Bash runs the installer and
 deployment workflow. A Python 3 helper opens the destination block device
 exclusively for probing and writing. Deployment also needs the util-linux
-tools `lsblk`, `wipefs` and `sfdisk`, plus `jq` and `mdir` (mtools). Install `sgdisk`
-when the destination is larger than the image and `efibootmgr` to use `boot-once`.
+tools `lsblk`, `wipefs` and `sfdisk`, plus `jq` and `mdir` (mtools). For a destination larger than the image, use `sfdisk` with `--relocate` support
+or install `sgdisk`. Install `efibootmgr` to use `boot-once`.
 The destination must be empty, internal, and use 512-byte logical sectors. For
 native startup, your PC must support 64-bit UEFI and permit the chosen distro's
 EFI loader under its Secure Boot settings.

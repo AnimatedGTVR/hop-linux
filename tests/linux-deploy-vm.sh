@@ -60,7 +60,7 @@ set -euo pipefail
 echo 'Hop deployment test started.'
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=2 update
-apt-get -o Acquire::Retries=2 install -y --no-install-recommends fdisk gdisk jq mtools efibootmgr
+apt-get -o Acquire::Retries=2 install -y --no-install-recommends fdisk jq mtools efibootmgr
 
 cd /var/tmp
 hop=/mnt/hop-test/linux/hop

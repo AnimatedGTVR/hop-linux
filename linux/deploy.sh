@@ -3,7 +3,7 @@
 deploy() {
     local image='' target='' loader='' verify_write=0
     local image_esp destination_esp identity
-    local -a write_options=()
+    local -a write_options=() relocate=()
     local image_fd source size disk device capacity confirmation current
     while (( $# )); do
         case $1 in
@@ -43,7 +43,13 @@ deploy() {
     inspect_image "$image" "$loader"
     (( size <= capacity )) || fail 'The installation image is larger than the destination.'
     if (( size < capacity )); then
-        command -v sgdisk >/dev/null || fail 'Install sgdisk to deploy to a larger disk.'
+        if [[ $(LC_ALL=C sfdisk --help) == *--relocate* ]]; then
+            relocate=(sfdisk --lock=yes --relocate gpt-bak-std -- "$device")
+        elif command -v sgdisk >/dev/null; then
+            relocate=(sgdisk --move-second-header "$device")
+        else
+            fail 'Install a version of sfdisk with --relocate support, or install sgdisk.'
+        fi
     fi
 
     jq -r '"Destination: \(.path) | \(.model // "unknown model") | \(.serial // "unknown serial")"' <<<"$disk"
@@ -65,7 +71,7 @@ deploy() {
     [[ $(jq -c '[.path, ."maj:min", .size, .serial]' <<<"$current") == "$identity" ]] ||
         fail 'The image was copied, but the destination changed after writing.'
     if (( size < capacity )); then
-        sgdisk --move-second-header "$device" ||
+        "${relocate[@]}" ||
             fail 'The image was copied, but GPT relocation failed.'
     fi
 

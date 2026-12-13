@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            qemu-system-x86 ovmf clang lld dosfstools mtools xorriso jq fdisk gdisk
+            qemu-system-x86 ovmf clang lld dosfstools mtools xorriso jq fdisk
       - name: Boot the ISO and the installed disk
         run: |
           bash tests/linux-smoke.sh \
