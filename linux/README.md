@@ -99,5 +99,7 @@ deployment and boot still need end-to-end verification.
 The **Linux deployment VM** workflow in GitHub Actions runs a separate
 integration test. It uses a Debian guest, rejects the guest's system disk as a
 destination, deploys a synthetic installation image to a blank virtual drive,
-checks the full write and GPT relocation, then boots that drive in a new UEFI
+checks the full write and GPT relocation, and reboots to the deployed drive
+using `boot-once`. The test checks that Hop preserves an existing `BootNext` and
+the guest's normal boot order. It also boots the deployed drive in a fresh UEFI
 VM. Real hardware still needs a separate test.

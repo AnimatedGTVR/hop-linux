@@ -29,6 +29,7 @@ lld-link /subsystem:efi_application /entry:efi_main /nodefaultlib /out:BOOTX64.E
 
 mkdir seed
 cp -r -- "$root/linux" seed/
+cp -- "$template" guest-vars.fd
 truncate -s 31M seed/efi.img
 mkfs.fat -F16 seed/efi.img
 mmd -i seed/efi.img ::/EFI ::/EFI/BOOT
@@ -46,7 +47,11 @@ runcmd:
     bash /mnt/hop-test/deploy-test.sh >/var/log/hop-test.log 2>&1
     result=$?
     cat /var/log/hop-test.log >/dev/ttyS0
-    poweroff
+    if [ "$result" -eq 0 ]; then
+      reboot
+    else
+      poweroff
+    fi
     exit "$result"
 EOF
 cat > seed/deploy-test.sh <<'EOF'
@@ -55,7 +60,7 @@ set -euo pipefail
 echo 'Hop deployment test started.'
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=2 update
-apt-get -o Acquire::Retries=2 install -y --no-install-recommends fdisk gdisk jq mtools
+apt-get -o Acquire::Retries=2 install -y --no-install-recommends fdisk gdisk jq mtools efibootmgr
 
 cd /var/tmp
 hop=/mnt/hop-test/linux/hop
@@ -82,20 +87,51 @@ fi
 
 "$hop" deploy installed.img "$target" --verify-write <<<virtio-HOP-TARGET
 echo 'HOP DEPLOYMENT PASSED'
+
+before=$(efibootmgr)
+order=$(sed -n 's/^BootOrder: //p' <<<"$before")
+guest_boot=$(sed -n 's/^BootCurrent: //p' <<<"$before")
+[[ -n $order && $guest_boot =~ ^[0-9A-Fa-f]{4}$ ]]
+efibootmgr --bootnext "$guest_boot"
+if output=$("$hop" boot-once "$target" <<<virtio-HOP-TARGET 2>&1); then
+    echo 'Hop replaced the existing BootNext.'
+    exit 1
+fi
+[[ $output == *'already scheduled'* ]]
+[[ $(efibootmgr | sed -n 's/^BootNext: //p') == "$guest_boot" ]]
+efibootmgr --delete-bootnext
+
+"$hop" boot-once "$target" <<<virtio-HOP-TARGET
+after=$(efibootmgr)
+next=$(sed -n 's/^BootNext: //p' <<<"$after")
+[[ $next =~ ^[0-9A-Fa-f]{4}$ && $next != "$guest_boot" ]]
+[[ $(sed -n 's/^BootOrder: //p' <<<"$after") == "$order" ]]
+output=$("$hop" boot-once "$target")
+[[ $output == *'already scheduled for the next restart'* ]]
+echo 'HOP BOOTNEXT PASSED'
 EOF
 
 xorriso -as mkisofs -quiet -J -r -V cidata -o seed.iso seed
-if ! timeout 360 qemu-system-x86_64 -machine q35,accel=kvm:tcg -smp 2 -m 2048 \
+set +e
+timeout 360 qemu-system-x86_64 -machine q35,accel=kvm:tcg -smp 2 -m 2048 \
     -display none -serial stdio -monitor none -nic user,model=virtio-net-pci \
+    -drive if=pflash,format=raw,readonly=on,file="$code" \
+    -drive if=pflash,format=raw,file=guest-vars.fd \
     -drive if=none,id=host,format=qcow2,file=host.qcow2 \
     -device virtio-blk-pci,drive=host,serial=HOP-HOST,bootindex=1 \
     -drive if=none,id=target,format=qcow2,file=target.qcow2,discard=unmap,detect-zeroes=unmap \
     -device virtio-blk-pci,drive=target,serial=HOP-TARGET \
-    -drive media=cdrom,readonly=on,file=seed.iso,format=raw | tee guest.log; then
-    printf 'The deployment VM did not finish cleanly.\n' >&2
+    -drive media=cdrom,readonly=on,file=seed.iso,format=raw \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 | tee guest.log
+statuses=("${PIPESTATUS[@]}")
+set -e
+if (( statuses[0] != 85 || statuses[1] != 0 )); then
+    printf 'The deployment VM did not reboot into the target (QEMU status %s).\n' "${statuses[0]}" >&2
     exit 1
 fi
 grep -q '^HOP DEPLOYMENT PASSED' guest.log
+grep -q '^HOP BOOTNEXT PASSED' guest.log
+printf 'The guest rebooted into the deployed drive through BootNext.\n'
 
 cp -- "$template" fresh-vars.fd
 set +e
