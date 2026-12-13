@@ -9,7 +9,8 @@ writes only the whole drive you select. Allow time to copy the full virtual disk
 
 Use an x86-64 Linux desktop with Python 3, QEMU with GTK and a matching pair of
 x86-64 OVMF firmware and variables files. Deployment also needs the util-linux
-tools `lsblk`, `wipefs` and `sfdisk`, plus `sgdisk` and `mdir` (mtools).
+tools `lsblk`, `wipefs` and `sfdisk`, plus `mdir` (mtools). Install `sgdisk`
+when the destination is larger than the image and `efibootmgr` to use `boot-once`.
 The destination must be empty, internal, and use 512-byte logical sectors. For
 native startup, your PC must support 64-bit UEFI and permit the chosen distro's
 EFI loader under its Secure Boot settings.
@@ -19,13 +20,12 @@ EFI loader under its Secure Boot settings.
 1. Run `./linux/hop distros` for the official CachyOS, Abora OS, Void Linux and
    Nobara download pages. Download an x86-64 installer ISO and verify it using
    the instructions from its publisher.
-2. Stage an installation. Adjust the OVMF paths for your distro. Pick an image
-   size that fits the destination and your available host storage.
+2. Stage an installation. Pick an image size that fits the destination and your
+   available host storage. Hop searches common OVMF locations automatically.
+   For a custom firmware location, supply both `--ovmf-code` and `--ovmf-vars`.
 
    ```sh
-   ./linux/hop stage installed.img --iso installer.iso --size 64 \
-     --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd \
-     --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd
+   ./linux/hop stage installed.img --iso installer.iso --size 64
    ```
 
    In the VM, install to the virtual disk using GPT, UEFI and an EFI System
@@ -64,11 +64,22 @@ EFI loader under its Secure Boot settings.
    Hop checks the selected loader is present in the image and asks you to type
    the drive's identifier before writing. If the installer used a different
    EFI path, pass it with `--efi-loader /EFI/vendor/loader.efi`.
-5. Reboot and select the new drive in the UEFI boot menu. If you specified a
-   vendor loader path, use the firmware's **Boot from EFI file** option or add a
-   boot option for that file in firmware setup. The VM's own UEFI entries live
-   in its variables file. Your PC's existing Windows and Linux entries remain
-   available.
+5. To schedule the new drive for the next restart from your Linux session, use
+   `boot-once` with the same destination and EFI loader path used during deployment:
+
+   ```sh
+   sudo ./linux/hop boot-once /dev/disk/by-id/DESTINATION
+   ```
+
+   Hop uses the deployed EFI partition and asks you to confirm the drive.
+   On a UEFI host with writable EFI variables, it can create a firmware entry
+   and set `BootNext` for one restart without changing the normal boot order.
+   If a different boot is already scheduled, Hop leaves it in place.
+   [efibootmgr documentation](https://github.com/rhboot/efibootmgr)
+
+   You can also choose the drive directly in your firmware's boot menu.
+   For a vendor loader path, use **Boot from EFI file** or add a boot option
+   for that file in firmware setup.
 
 The listed distros use their own installers. ISO boot, installation and physical
 boot have yet to be verified for each distro.

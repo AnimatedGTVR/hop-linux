@@ -15,6 +15,13 @@ import sys
 
 
 GIB = 1024 ** 3
+FIRMWARE_PAIRS = (
+    ('/usr/share/OVMF/OVMF_CODE_4M.fd', '/usr/share/OVMF/OVMF_VARS_4M.fd'),
+    ('/usr/share/OVMF/OVMF_CODE.fd', '/usr/share/OVMF/OVMF_VARS.fd'),
+    ('/usr/share/edk2/ovmf/OVMF_CODE.fd', '/usr/share/edk2/ovmf/OVMF_VARS.fd'),
+    ('/usr/share/qemu/edk2-x86_64-code.fd', '/usr/share/qemu/edk2-i386-vars.fd'),
+)
+DEFAULT_LOADER = '/EFI/BOOT/BOOTX64.EFI'
 ESP_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
 DISTROS = {
     'CachyOS': 'https://cachyos.org/download/',
@@ -28,6 +35,17 @@ def run(*args, capture=False, **kwargs):
     return subprocess.run(args, check=True, text=True, capture_output=capture, **kwargs).stdout
 
 
+def firmware_paths(code, variables):
+    if (code is None) != (variables is None):
+        raise ValueError('Specify both --ovmf-code and --ovmf-vars for custom firmware.')
+    pairs = ((code, variables),) if code else FIRMWARE_PAIRS
+    for candidate, template in pairs:
+        candidate, template = Path(candidate).resolve(), Path(template).resolve()
+        if candidate.is_file() and template.is_file():
+            return candidate, template
+    raise ValueError('Install x86-64 OVMF or specify --ovmf-code and --ovmf-vars.')
+
+
 def stage(args):
     if shutil.which('qemu-system-x86_64') is None:
         raise ValueError('Install QEMU with the GTK display backend before staging an image.')
@@ -37,9 +55,7 @@ def stage(args):
         raise ValueError('Run the graphical installer as your regular user.')
     if platform.machine() != 'x86_64':
         raise ValueError('The installer VM requires an x86-64 Linux host.')
-    code, template = args.ovmf_code.resolve(), args.ovmf_vars.resolve()
-    if not code.is_file() or not template.is_file():
-        raise ValueError('Provide a matching pair of OVMF code and variables files.')
+    code, template = firmware_paths(args.ovmf_code, args.ovmf_vars)
     iso = args.iso.resolve() if args.iso else None
     if iso and not iso.is_file():
         raise ValueError('Select a local installer ISO file.')
@@ -93,7 +109,7 @@ def stage(args):
         run(*command)
 
 
-def disk_info(path):
+def disk_info(path, *, empty=True):
     if path.parent != Path('/dev/disk/by-id') or not path.is_symlink():
         raise ValueError('Select a whole disk by its /dev/disk/by-id symlink.')
     device = path.resolve(strict=True)
@@ -108,29 +124,35 @@ def disk_info(path):
     disk = disks[0]
     number = f'{os.major(device_stat.st_rdev)}:{os.minor(device_stat.st_rdev)}'
     if (disk['type'] != 'disk' or disk['maj:min'] != number or disk['ro'] or disk['rm']
-            or disk['tran'] in ('usb', 'iscsi', 'fc', 'nbd')
-            or disk.get('children') or any(disk['mountpoints'] or [])):
+            or disk['tran'] in ('usb', 'iscsi', 'fc', 'nbd')):
+        raise ValueError('Select a writable internal disk.')
+    if empty and (disk.get('children') or any(disk['mountpoints'] or [])):
         raise ValueError('Select an empty, writable, unmounted internal disk with no partitions.')
     if disk['log-sec'] != 512:
         raise ValueError('The destination must use 512-byte logical sectors.')
     return device, device_stat.st_rdev, disk
 
 
-def image_esp(image, loader):
+def find_esp(source, loader):
     if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
         raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
     for utility in ('sfdisk', 'mdir'):
         if shutil.which(utility) is None:
             raise ValueError(f'Missing required utility: {utility}')
-    # Inspect the same open file that deployment will copy.
-    source = f'/proc/{os.getpid()}/fd/{image.fileno()}'
     table = json.loads(run('sfdisk', '--json', source, capture=True)).get('partitiontable', {})
     if table.get('label') != 'gpt' or table.get('sectorsize') != 512:
         raise ValueError('Install in UEFI mode with GPT and 512-byte logical sectors.')
     esps = [part for part in table['partitions'] if part['type'].lower() == ESP_TYPE]
     if len(esps) != 1:
         raise ValueError('The installation image must have exactly one EFI System Partition.')
-    run('mdir', '-i', f"{source}@@{esps[0]['start'] * 512}", f'::{loader}', capture=True)
+    esp = esps[0]
+    run('mdir', '-i', f"{source}@@{esp['start'] * 512}", f'::{loader}', capture=True)
+    return esp
+
+
+def image_esp(image, loader):
+    # Inspect the same open file that deployment will copy.
+    return find_esp(f'/proc/{os.getpid()}/fd/{image.fileno()}', loader)
 
 
 def image_size(image):
@@ -180,7 +202,7 @@ def deploy(args):
     if os.geteuid() != 0:
         raise ValueError('Deployment requires root access to write the selected disk.')
     loader = args.efi_loader
-    for utility in ('lsblk', 'wipefs', 'sgdisk'):
+    for utility in ('lsblk', 'wipefs'):
         if shutil.which(utility) is None:
             raise ValueError(f'Missing required utility: {utility}')
 
@@ -189,6 +211,8 @@ def deploy(args):
     with args.image.open('rb') as image:
         size = image_size(image)
         describe_destination(device, disk, size)
+        if size < disk['size'] and shutil.which('sgdisk') is None:
+            raise ValueError('Install sgdisk to deploy to a larger disk.')
         image_esp(image, loader)
         if input(f'Type {target.name} to write this disk: ') != target.name:
             raise ValueError('Deployment cancelled.')
@@ -209,6 +233,54 @@ def deploy(args):
     print(f'Done. Boot the destination drive in UEFI mode using {loader}.')
 
 
+def boot_entry(output, part_uuid, efi_path):
+    for line in output.splitlines():
+        entry = re.match(r'Boot([0-9A-F]{4})\*', line, re.IGNORECASE)
+        if (entry and f',{part_uuid.lower()},' in line.lower()
+                and f'file({efi_path.lower()})' in line.lower()):
+            return entry[1]
+    return None
+
+
+def boot_once(args):
+    if os.geteuid() != 0:
+        raise ValueError('Scheduling a UEFI boot requires root access.')
+    if shutil.which('efibootmgr') is None:
+        raise ValueError('Install efibootmgr to schedule a UEFI boot.')
+    device, number, disk = disk_info(args.disk, empty=False)
+    esp = find_esp(str(device), args.efi_loader)
+    partition = re.fullmatch(re.escape(str(device)) + r'p?([1-9][0-9]*)', esp['node'])
+    if not partition:
+        raise ValueError('Could not identify the EFI partition number on the selected disk.')
+    efi_path = args.efi_loader.replace('/', chr(92))
+    current = run('efibootmgr', '--verbose', capture=True)
+    entry = boot_entry(current, esp['uuid'], efi_path)
+    pending = re.search(r'^BootNext:\s*([0-9A-F]{4})', current, re.MULTILINE | re.IGNORECASE)
+    if pending:
+        if entry and pending[1].lower() == entry.lower():
+            print(f'Boot{entry} is already scheduled for the next restart.')
+            return
+        raise ValueError(f'Boot{pending[1]} is already scheduled. Clear it before scheduling Hop.')
+    print(f"Boot once from {device} | {disk['model']} | {disk['serial']} | {args.efi_loader}")
+    if input(f'Type {args.disk.name} to schedule this boot: ') != args.disk.name:
+        raise ValueError('UEFI boot scheduling cancelled.')
+    if disk_info(args.disk, empty=False)[1] != number or find_esp(str(device), args.efi_loader) != esp:
+        raise ValueError('The selected EFI partition changed.')
+    current = run('efibootmgr', '--verbose', capture=True)
+    if re.search(r'^BootNext:', current, re.MULTILINE):
+        raise ValueError('Another UEFI boot was scheduled while waiting for confirmation.')
+    entry = boot_entry(current, esp['uuid'], efi_path)
+    if entry is None:
+        output = run('efibootmgr', '--create-only', '--disk', str(device),
+                     '--part', partition[1], '--loader', efi_path, '--label', 'Hop Linux',
+                     '--verbose', capture=True)
+        entry = boot_entry(output, esp['uuid'], efi_path)
+        if entry is None:
+            raise ValueError('Could not identify the new UEFI boot entry.')
+    run('efibootmgr', '--bootnext', entry)
+    print(f'Boot{entry} scheduled for the next restart.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -217,8 +289,8 @@ def main():
     installer = commands.add_parser('stage', help='run the installer in an isolated UEFI VM')
     installer.add_argument('image', type=Path)
     installer.add_argument('--iso', type=Path)
-    installer.add_argument('--ovmf-code', type=Path, required=True)
-    installer.add_argument('--ovmf-vars', type=Path, required=True)
+    installer.add_argument('--ovmf-code', type=Path)
+    installer.add_argument('--ovmf-vars', type=Path)
     installer.add_argument('--size', type=int, default=64, metavar='GIB')
     installer.add_argument('--memory', type=int, default=8192, metavar='MIB')
     installer.add_argument('--cpus', type=int, default=4)
@@ -226,11 +298,14 @@ def main():
     checker = commands.add_parser('verify', help='check the image partition table and EFI loader')
     checker.add_argument('image', type=Path)
     checker.add_argument('--disk', type=Path, help='also check an empty destination disk')
-    checker.add_argument('--efi-loader', default='/EFI/BOOT/BOOTX64.EFI')
+    checker.add_argument('--efi-loader', default=DEFAULT_LOADER)
     writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
     writer.add_argument('image', type=Path)
     writer.add_argument('disk', type=Path)
-    writer.add_argument('--efi-loader', default='/EFI/BOOT/BOOTX64.EFI')
+    writer.add_argument('--efi-loader', default=DEFAULT_LOADER)
+    boot = commands.add_parser('boot-once', help='schedule the deployed drive for the next UEFI boot')
+    boot.add_argument('disk', type=Path)
+    boot.add_argument('--efi-loader', default=DEFAULT_LOADER)
     args = parser.parse_args()
     try:
         if args.command == 'distros':
@@ -245,8 +320,10 @@ def main():
             stage(args)
         elif args.command == 'verify':
             verify(args)
-        else:
+        elif args.command == 'deploy':
             deploy(args)
+        else:
+            boot_once(args)
     except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:
         print(f'hop: {getattr(error, "stderr", None) or error}', file=sys.stderr)
         return 1

@@ -32,7 +32,8 @@ Get started from the repository root:
 The download list includes **CachyOS**, **Abora OS**, **Void Linux**, and
 **Nobara**. Download the x86-64 ISO you want and use it with `./linux/hop stage`. After shutting
 down the VM, run `./linux/hop verify installed.img` to check the image before
-deploying it.
+deploying it. After deployment, `./linux/hop boot-once` can schedule the new drive
+for the next restart.
 The [Linux guide](linux/README.md) covers QEMU and OVMF setup, testing the
 installed image, selecting the destination drive, and booting it with UEFI.
 
