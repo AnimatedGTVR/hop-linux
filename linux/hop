@@ -116,8 +116,15 @@ def disk_info(path):
     return device, device_stat.st_rdev, disk
 
 
-def image_esp(source, loader):
-    table = json.loads(run('sfdisk', '--json', source, capture=True))['partitiontable']
+def image_esp(image, loader):
+    if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
+        raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
+    for utility in ('sfdisk', 'mdir'):
+        if shutil.which(utility) is None:
+            raise ValueError(f'Missing required utility: {utility}')
+    # Inspect the same open file that deployment will copy.
+    source = f'/proc/{os.getpid()}/fd/{image.fileno()}'
+    table = json.loads(run('sfdisk', '--json', source, capture=True)).get('partitiontable', {})
     if table.get('label') != 'gpt' or table.get('sectorsize') != 512:
         raise ValueError('Install in UEFI mode with GPT and 512-byte logical sectors.')
     esps = [part for part in table['partitions'] if part['type'].lower() == ESP_TYPE]
@@ -126,28 +133,40 @@ def image_esp(source, loader):
     run('mdir', '-i', f"{source}@@{esps[0]['start'] * 512}", f'::{loader}', capture=True)
 
 
+def image_size(image):
+    try:
+        fcntl.flock(image, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError('Shut down the installer VM before checking or deploying the image.') from None
+    info = os.fstat(image.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_size < 32 * GIB:
+        raise ValueError('Select a regular Hop installation image of at least 32 GiB.')
+    return info.st_size
+
+
+def verify(args):
+    with args.image.open('rb') as image:
+        size = image_size(image)
+        image_esp(image, args.efi_loader)
+    print(f'Image: {size / GIB:.1f} GiB, GPT, 512-byte logical sectors')
+    print(f'EFI loader found: {args.efi_loader}')
+
+
 def deploy(args):
     if os.geteuid() != 0:
         raise ValueError('Deployment requires root access to write the selected disk.')
     loader = args.efi_loader
-    if not re.fullmatch(r'/EFI/(?:[\w.-]+/)+[\w.-]+\.efi', loader, re.ASCII | re.IGNORECASE):
-        raise ValueError('Specify an EFI loader path such as /EFI/BOOT/BOOTX64.EFI.')
-    for utility in ('lsblk', 'wipefs', 'sfdisk', 'sgdisk', 'mdir'):
+    for utility in ('lsblk', 'wipefs', 'sgdisk'):
         if shutil.which(utility) is None:
             raise ValueError(f'Missing required utility: {utility}')
 
     target = args.disk
     device, number, disk = disk_info(target)
     with args.image.open('rb') as image:
-        fcntl.flock(image, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        source_stat = os.fstat(image.fileno())
-        if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_size < 32 * GIB:
-            raise ValueError('Select a regular Hop installation image of at least 32 GiB.')
-        if source_stat.st_size > disk['size']:
+        size = image_size(image)
+        if size > disk['size']:
             raise ValueError('The installation image is larger than the destination.')
-        # Use the already-open file throughout, including when inspecting its partitions.
-        source = f'/proc/{os.getpid()}/fd/{image.fileno()}'
-        image_esp(source, loader)
+        image_esp(image, loader)
         print(f"Destination: {device} | {disk['model']} | {disk['serial']} | "
               f"{disk['size'] / GIB:.1f} GiB")
         if input(f'Type {target.name} to write this disk: ') != target.name:
@@ -165,7 +184,7 @@ def deploy(args):
             os.fsync(fd)
 
     # The kernel must allow partition discovery after releasing the exclusive writer.
-    if source_stat.st_size < disk['size']:
+    if size < disk['size']:
         if target.resolve(strict=True) != device or device.stat().st_rdev != number:
             raise ValueError('The destination changed before GPT relocation.')
         run('sgdisk', '--move-second-header', str(device))
@@ -186,6 +205,9 @@ def main():
     installer.add_argument('--memory', type=int, default=8192, metavar='MIB')
     installer.add_argument('--cpus', type=int, default=4)
     installer.add_argument('--resume', action='store_true')
+    checker = commands.add_parser('verify', help='check the image partition table and EFI loader')
+    checker.add_argument('image', type=Path)
+    checker.add_argument('--efi-loader', default='/EFI/BOOT/BOOTX64.EFI')
     writer = commands.add_parser('deploy', help='write the installed image to an empty disk')
     writer.add_argument('image', type=Path)
     writer.add_argument('disk', type=Path)
@@ -202,6 +224,8 @@ def main():
                     print(f'{path} -> {path.resolve()}')
         elif args.command == 'stage':
             stage(args)
+        elif args.command == 'verify':
+            verify(args)
         else:
             deploy(args)
     except (OSError, ValueError, EOFError, subprocess.CalledProcessError) as error:

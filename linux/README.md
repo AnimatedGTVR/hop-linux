@@ -37,7 +37,15 @@ EFI loader under its Secure Boot settings.
    it includes the destination machine's storage drivers. Shut down the VM when
    the installation finishes.
 3. Repeat the stage command with `--resume` and without `--iso` to test the
-   installed system in the VM. Shut down the VM before deployment.
+   installed system in the VM. Shut down the VM, then check the saved image:
+
+   ```sh
+   ./linux/hop verify installed.img
+   ```
+
+   This read-only check confirms GPT, the EFI System Partition, and the loader
+   path. If the installer used a vendor path, pass the same `--efi-loader` to
+   both `verify` and `deploy`.
 4. Run `./linux/hop disks`. Match the empty destination to its model, serial and
    whole-disk `/dev/disk/by-id/` path. Then run:
 
